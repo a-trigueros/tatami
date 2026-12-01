@@ -25,10 +25,17 @@ pub enum CommandSpec {
 /// The shared, checked-in project config (`.config/tatami.toml`, fallback
 /// `.config/wt.toml`). Deliberately narrower than [`UserConfig`]: no
 /// `workspace-path` — the repository does not dictate personal layout. What
-/// it carries is what makes approvals necessary: shared hooks.
+/// it carries is what makes approvals necessary: shared hooks — plus the one
+/// setting a project's tooling may require of every workspace: colocation.
 #[derive(Debug, Default, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct ProjectConfig {
+    /// Whether new workspaces get a Git worktree (issue #7) — a project
+    /// whose tooling reads Git branches requires it. Wins over the user's
+    /// `workspace-colocate`; `tt switch -c --colocate/--no-colocate` wins
+    /// over both.
+    #[serde(rename = "workspace-colocate")]
+    pub workspace_colocate: Option<bool>,
     #[serde(rename = "pre-switch")]
     pre_switch: Option<CommandSpec>,
     #[serde(rename = "post-switch")]
@@ -83,6 +90,12 @@ pub struct UserConfig {
     /// Legacy worktrunk key, honored when `workspace-path` is absent.
     #[serde(rename = "worktree-path")]
     worktree_path: Option<String>,
+    /// Whether new workspaces get a Git worktree (issue #7): `true` forces
+    /// colocation, `false` forbids it, unset leaves the decision to jj —
+    /// which colocates when the current workspace is. Overridable per run
+    /// with `tt switch -c --colocate/--no-colocate`.
+    #[serde(rename = "workspace-colocate")]
+    pub workspace_colocate: Option<bool>,
     #[serde(rename = "pre-switch")]
     pre_switch: Option<CommandSpec>,
     #[serde(rename = "post-switch")]
@@ -255,5 +268,48 @@ mod workspace_path_should {
             "pre-commit is now a typed hook: {:?}",
             config.unparsed.keys().collect::<Vec<_>>()
         );
+    }
+}
+
+#[cfg(test)]
+mod workspace_colocate_should {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn reads_the_user_key_as_a_boolean_choice() {
+        for (raw, expected) in [("true", true), ("false", false)] {
+            let config: UserConfig =
+                toml::from_str(&format!("workspace-colocate = {raw}\n")).unwrap();
+
+            assert_eq!(
+                config.workspace_colocate,
+                Some(expected),
+                "workspace-colocate = {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_project_key_as_a_boolean_choice() {
+        for (raw, expected) in [("true", true), ("false", false)] {
+            let config: ProjectConfig =
+                toml::from_str(&format!("workspace-colocate = {raw}\n")).unwrap();
+
+            assert_eq!(
+                config.workspace_colocate,
+                Some(expected),
+                "workspace-colocate = {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_the_choice_unset_when_the_key_is_absent() {
+        let user: UserConfig = toml::from_str("").unwrap();
+        let project: ProjectConfig = toml::from_str("").unwrap();
+
+        assert_eq!(user.workspace_colocate, None);
+        assert_eq!(project.workspace_colocate, None);
     }
 }

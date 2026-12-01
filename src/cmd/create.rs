@@ -23,24 +23,35 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::hook::{self, ApprovalGate, HookContext, HookError, HookParts, HookPhase};
-use crate::jj::{Jj, JjError};
+use crate::jj::{Colocate, Jj, JjError};
 use crate::state::StateError;
+
+/// Everything `tt switch --create` decides about the new workspace.
+#[derive(Debug, Clone, Copy)]
+pub struct CreateArgs<'a> {
+    pub name: &'a str,
+    /// `workspace-path` template, when the user configured one.
+    pub template: Option<&'a str>,
+    /// Git worktree or not (issue #7) — already resolved by the caller
+    /// (flag, then project config, then user config; else jj decides).
+    pub colocate: Colocate,
+}
 
 pub fn run(
     jj: &dyn Jj,
-    name: &str,
-    template: Option<&str>,
+    args: CreateArgs<'_>,
     current_root: &Path,
     home: &Path,
     parts: HookParts<'_>,
     gate: &mut dyn ApprovalGate,
 ) -> Result<PathBuf, CreateError> {
-    validate_name(name)?;
+    validate_name(args.name)?;
     // Repo identity anchors on the root repository — the workspace hosting
     // the shared jj storage. Creating from inside a workspace (issue #1)
     // must not adopt the current workspace's name as the repo's.
     let repo_root = crate::state::host_root(current_root)?;
-    let destination = resolve_destination(template, name, current_root, &repo_root, home)?;
+    let destination =
+        resolve_destination(args.template, args.name, current_root, &repo_root, home)?;
     if let Some(parent) = destination.parent() {
         // jj requires the destination's parent to exist (verified 0.47.1:
         // `Cannot access … No such file or directory` otherwise).
@@ -60,8 +71,19 @@ pub fn run(
                 .map(|p| PathBuf::from("..").join(p))
                 .unwrap_or_else(|_| destination.clone())
         });
-    crate::cmd::with_stale_recovery(jj, |jj| jj.workspace_add(name, &jj_destination))?;
-    jj.bookmark_create(name, name)?;
+    crate::cmd::with_stale_recovery(jj, |jj| {
+        jj.workspace_add(args.name, &jj_destination, args.colocate)
+    })?;
+    jj.bookmark_create(args.name, args.name)?;
+    // A colocated workspace must show its bookmark as a git branch right
+    // away — the promise of issue #7. jj exports by itself after every
+    // command run from a colocated workspace, and `Yes` is the one case
+    // where the new workspace is colocated while the caller's may not be:
+    // without this, the branch appears only once a jj command has run
+    // inside the new workspace (pinned 0.47.1).
+    if args.colocate == Colocate::Yes {
+        jj.git_export()?;
+    }
 
     // Worktrunk-sourced order: creation → pre-start (blocking) → post-start
     // (detached). A failed pre-start rolls the fresh creation back — a
@@ -69,7 +91,7 @@ pub fn run(
     let hook_ctx = |phase| {
         Some(HookContext {
             phase,
-            workspace: name,
+            workspace: args.name,
             workspace_path: &destination,
             hooks: parts.hooks,
             logs_dir: parts.logs_dir,
@@ -78,7 +100,7 @@ pub fn run(
     if let Some(ctx) = hook_ctx(HookPhase::PreStart)
         && let Err(error) = hook::run_blocking(&ctx, gate)
     {
-        let _ = jj.workspace_forget(name);
+        let _ = jj.workspace_forget(args.name);
         if destination.exists() {
             let _ = fs::remove_dir_all(&destination);
         }

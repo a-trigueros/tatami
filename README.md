@@ -76,6 +76,7 @@ interactif, pas via `-c`.
 
 ```toml
 workspace-path = ".wt/{{ workspace | sanitize }}"
+workspace-colocate = true            # nouveaux workspaces avec un worktree git (voir ci-dessous)
 
 [post-start]
 server = "npm run dev"
@@ -93,7 +94,21 @@ pre-start = "cp .env.example .env"   # soumis à approbation
   silencieusement vide ; hooks et aliases : `workspace`, `workspace_path`,
   `repo_path`, `cwd`, `args` (rendu souple) ; filtres : `sanitize` (seuls `/` et `\`
   → `-`), `sanitize_db`, `codename` ;
-- `--format json` sur `tt list` pour le machine-readable ;
+- `workspace-colocate` — les nouveaux workspaces sont-ils **colocalisés** avec un
+  worktree git (un `.git` à leur racine), pour que les outils qui lisent des
+  branches git (ex. code-review-graph) voient les bookmarks jj
+  ([#7](https://github.com/a-trigueros/tatami/issues/7)) : `true` force,
+  `false` interdit, absent → **jj décide** (il colocalise quand le workspace
+  courant l'est lui-même). La clé se met dans la config user **et/ou** dans
+  `.config/tatami.toml` (le dépôt peut l'exiger de tous) ; priorité
+  **flag > config projet > config user > jj**, le flag étant
+  `tt switch -c <nom> --colocate` ou `--no-colocate`. Un workspace forcé
+  depuis un hôte non colocalisé reçoit son worktree *et* l'export de ses
+  bookmarks dès la création. Workspace déjà existant : `jj git colocation
+  enable` depuis celui-ci (tatami n'ajoute pas de commande dédiée) ;
+- `tt list` marque `colocated` dans la colonne des statuts ;
+- `--format json` sur `tt list` pour le machine-readable (`"colocated": true|false`
+  par workspace) ;
 - hooks projet (`[[pre-start]]`…) soumis à **approbation** au premier run
   (`tt config approvals add` pour les pré-approuver, `--yes` pour contourner
   une invocation) ;

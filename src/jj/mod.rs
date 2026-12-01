@@ -20,13 +20,23 @@ pub trait Jj {
 
     /// Creates a workspace named `name` at `destination` (which must not
     /// exist; its parent must). The new working-copy commit is parented on
-    /// the current one.
-    fn workspace_add(&self, name: &str, destination: &Path) -> Result<(), JjError>;
+    /// the current one. `colocate` decides the Git worktree (issue #7).
+    fn workspace_add(
+        &self,
+        name: &str,
+        destination: &Path,
+        colocate: Colocate,
+    ) -> Result<(), JjError>;
 
     /// Creates a bookmark `name` pointing at `<workspace>@` — the new
     /// workspace's working-copy commit. A fresh `@` is empty; jj warns about
     /// it and succeeds.
     fn bookmark_create(&self, name: &str, workspace: &str) -> Result<(), JjError>;
+
+    /// Exports jj's bookmarks as Git branches (`jj git export`). jj does it
+    /// by itself after every command run from a colocated workspace — from
+    /// a workspace that is not, only this does (pinned 0.47.1).
+    fn git_export(&self) -> Result<(), JjError>;
 
     /// Stops tracking a workspace. jj leaves its directory untouched —
     /// removal of the directory is the caller's decision.
@@ -80,6 +90,18 @@ pub trait Jj {
     fn diff(&self) -> Result<String, JjError>;
 }
 
+/// Whether `jj workspace add` bridges the new workspace with a Git worktree
+/// (issue #7). A bridged — "colocated" — workspace carries a `.git` at its
+/// root, so git-aware tools see jj's bookmarks as branches. `Undecided`
+/// passes no flag: jj then colocates when the current workspace is
+/// colocated and its `git.colocate` setting is true (pinned 0.47.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colocate {
+    Undecided,
+    Yes,
+    No,
+}
+
 /// Working-copy commit status of a workspace, as jj sees it.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct WcStatus {
@@ -105,6 +127,11 @@ pub struct WorkspaceInfo {
     /// True when this is the workspace the adapter runs in.
     #[serde(rename = "current")]
     pub is_current: bool,
+    /// Carries a Git worktree — a `.git` at its root — so git-aware tools see
+    /// jj's bookmarks as branches (issue #7). Not a jj template keyword
+    /// (pinned 0.47.1): the adapter reads it off the root, after parsing.
+    #[serde(default)]
+    pub colocated: bool,
     /// jj's JSONL output is flat; the workspace-level vs working-copy-level
     /// split is tatami's domain structure.
     #[serde(flatten)]
@@ -203,23 +230,42 @@ impl Jj for CliJj {
                 .root
                 .as_ref()
                 .map(|root| dunce::simplified(root).to_path_buf());
+            // What jj's own `git colocation status` reports, read the cheap
+            // way: a `.git` at the root — a directory for the host, a file
+            // pointing into it for a child (pinned 0.47.1).
+            workspace.colocated = workspace
+                .root
+                .as_ref()
+                .is_some_and(|root| root.join(".git").exists());
         }
         Ok(workspaces)
     }
 
-    fn workspace_add(&self, name: &str, destination: &Path) -> Result<(), JjError> {
-        self.run(&[
-            "workspace",
-            "add",
-            "--name",
-            name,
-            &destination.display().to_string(),
-        ])?;
+    fn workspace_add(
+        &self,
+        name: &str,
+        destination: &Path,
+        colocate: Colocate,
+    ) -> Result<(), JjError> {
+        let destination = destination.display().to_string();
+        let mut args: Vec<&str> = vec!["workspace", "add"];
+        match colocate {
+            Colocate::Undecided => {}
+            Colocate::Yes => args.push("--colocate"),
+            Colocate::No => args.push("--no-colocate"),
+        }
+        args.extend(["--name", name, &destination]);
+        self.run(&args)?;
         Ok(())
     }
 
     fn bookmark_create(&self, name: &str, workspace: &str) -> Result<(), JjError> {
         self.run(&["bookmark", "create", name, "-r", &format!("{workspace}@")])?;
+        Ok(())
+    }
+
+    fn git_export(&self) -> Result<(), JjError> {
+        self.run(&["git", "export"])?;
         Ok(())
     }
 

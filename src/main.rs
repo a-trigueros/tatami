@@ -1,6 +1,7 @@
 use clap::Parser;
 use tatami::cli::{
     ApprovalsCommand, Cli, Command, ConfigCommand, ShellCommand, StateCommand, StepCommand,
+    colocation,
 };
 use tatami::{approvals, cmd, config, hook, jj, paths, state};
 
@@ -19,7 +20,12 @@ fn main() {
                     std::process::exit(1);
                 });
         }
-        Command::Switch { name, create } => {
+        Command::Switch {
+            name,
+            create,
+            colocate,
+            no_colocate,
+        } => {
             let dir = std::env::current_dir().unwrap_or_else(|error| {
                 eprintln!("tatami: cannot determine the current directory: {error}");
                 std::process::exit(1);
@@ -64,6 +70,7 @@ fn main() {
             let args = cmd::switch::SwitchArgs {
                 name: name.as_deref(),
                 create,
+                colocate: colocation(colocate, no_colocate),
                 hooks: &hooks,
                 current_root: &dir,
                 home: paths_env.home(),
@@ -450,7 +457,7 @@ fn main() {
                     eprintln!("tatami: {error}");
                     std::process::exit(1);
                 });
-                config::config_show(&env).unwrap_or_else(|error| {
+                config::config_show(&env, &mut std::io::stdout()).unwrap_or_else(|error| {
                     eprintln!("tatami: {error}");
                     std::process::exit(1);
                 });

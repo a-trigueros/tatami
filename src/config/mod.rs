@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::jj::Colocate;
 use crate::paths::{ConfigEnv, UserConfigSource};
 
 /// The user config as loaded: which file won, where it lives, and its parsed
@@ -38,6 +39,11 @@ pub enum ConfigError {
         path: PathBuf,
         #[source]
         source: toml::de::Error,
+    },
+    #[error("cannot write the output: {source}")]
+    OutputWrite {
+        #[source]
+        source: std::io::Error,
     },
 }
 
@@ -115,22 +121,131 @@ pub fn load_project_config(workspace_root: &Path) -> Result<LoadedProjectConfig,
     })
 }
 
+/// The colocation choice for a new workspace (issue #7): the command-line
+/// flag wins, then the project config, then the user config; unset
+/// everywhere leaves the decision to jj ([`Colocate::Undecided`]).
+pub fn resolve_colocate(flag: Option<bool>, project: Option<bool>, user: Option<bool>) -> Colocate {
+    match flag.or(project).or(user) {
+        Some(true) => Colocate::Yes,
+        Some(false) => Colocate::No,
+        None => Colocate::Undecided,
+    }
+}
+
 /// `tt config show` — prints the resolved user config location, its source,
 /// and the effective workspace location template.
-pub fn config_show(env: &ConfigEnv) -> Result<(), ConfigError> {
+pub fn config_show(env: &ConfigEnv, out: &mut dyn std::io::Write) -> Result<(), ConfigError> {
     let loaded = load_user_config(env)?;
     match (&loaded.source, &loaded.path) {
         (Some(source), Some(path)) => {
-            println!("user config: {} ({})", path.display(), source.label())
+            writeln!(out, "user config: {} ({})", path.display(), source.label())
         }
-        (None, _) => println!("user config: none (defaults)"),
+        (None, _) => writeln!(out, "user config: none (defaults)"),
         (Some(_), None) => unreachable!("a loaded config always knows its file"),
     }
+    .map_err(|source| ConfigError::OutputWrite { source })?;
     match loaded.config.workspace_path() {
-        Some(template) => println!("workspace-path: {template}"),
-        None => println!("workspace-path: not set"),
+        Some(template) => writeln!(out, "workspace-path: {template}"),
+        None => writeln!(out, "workspace-path: not set"),
     }
+    .map_err(|source| ConfigError::OutputWrite { source })?;
+    match loaded.config.workspace_colocate {
+        Some(choice) => writeln!(out, "workspace-colocate: {choice}"),
+        None => writeln!(out, "workspace-colocate: not set (jj decides)"),
+    }
+    .map_err(|source| ConfigError::OutputWrite { source })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod config_show_should {
+    use super::*;
+    use crate::config::config_test_support::{env_for, write};
+
+    fn show(home: &Path) -> String {
+        let mut out = Vec::new();
+        config_show(&env_for(home), &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn reports_the_user_colocation_setting() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), "tatami", "workspace-colocate = true\n");
+
+        assert!(
+            show(home.path()).contains("workspace-colocate: true"),
+            "a set key must be reported"
+        );
+    }
+
+    #[test]
+    fn says_so_when_the_user_colocation_setting_is_unset() {
+        let home = tempfile::tempdir().unwrap();
+
+        assert!(
+            show(home.path()).contains("workspace-colocate: not set"),
+            "an unset key must be reported as such"
+        );
+    }
+}
+
+/// Config files laid out under a fake home, shared by the test modules.
+#[cfg(test)]
+mod config_test_support {
+    use super::*;
+
+    pub(super) fn env_for(home: &Path) -> ConfigEnv {
+        ConfigEnv::for_test(home.to_path_buf(), None, None)
+    }
+
+    pub(super) fn write(home: &Path, tool: &str, content: &str) {
+        let dir = home.join(".config").join(tool);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.toml"), content).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod resolve_colocate_should {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn lets_the_flag_decide_over_every_config() {
+        assert_eq!(
+            resolve_colocate(Some(true), Some(false), Some(false)),
+            Colocate::Yes
+        );
+        assert_eq!(
+            resolve_colocate(Some(false), Some(true), Some(true)),
+            Colocate::No
+        );
+    }
+
+    #[test]
+    fn lets_the_project_decide_over_the_user() {
+        assert_eq!(
+            resolve_colocate(None, Some(true), Some(false)),
+            Colocate::Yes
+        );
+        assert_eq!(
+            resolve_colocate(None, Some(false), Some(true)),
+            Colocate::No
+        );
+    }
+
+    #[test]
+    fn lets_the_user_decide_when_flag_and_project_are_silent() {
+        assert_eq!(resolve_colocate(None, None, Some(true)), Colocate::Yes);
+        assert_eq!(resolve_colocate(None, None, Some(false)), Colocate::No);
+    }
+
+    #[test]
+    fn leaves_the_decision_to_jj_when_everything_is_silent() {
+        // Today's behaviour, preserved: no flag reaches `jj workspace add`.
+        assert_eq!(resolve_colocate(None, None, None), Colocate::Undecided);
+    }
 }
 
 #[cfg(test)]
@@ -218,19 +333,9 @@ mod load_project_config_should {
 #[cfg(test)]
 mod load_user_config_should {
     use super::*;
+    use crate::config::config_test_support::{env_for, write};
     use crate::paths::UserConfigSource as Source;
     use pretty_assertions::{assert_eq, assert_str_eq};
-    use std::path::Path;
-
-    fn env_for(home: &Path) -> ConfigEnv {
-        ConfigEnv::for_test(home.to_path_buf(), None, None)
-    }
-
-    fn write(home: &Path, tool: &str, content: &str) {
-        let dir = home.join(".config").join(tool);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("config.toml"), content).unwrap();
-    }
 
     #[test]
     fn loads_the_tatami_config_when_it_exists() {

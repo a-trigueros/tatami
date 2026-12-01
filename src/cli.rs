@@ -20,6 +20,19 @@ impl From<ListFormat> for crate::cmd::list::Format {
     }
 }
 
+/// What the command line decided about colocation (issue #7). The parser
+/// yields two flags that cancel each other out; the command layer wants one
+/// choice — `None` meaning "nothing said, the config levels decide".
+pub fn colocation(colocate: bool, no_colocate: bool) -> Option<bool> {
+    if colocate {
+        Some(true)
+    } else if no_colocate {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "tatami", version, about = "Tatami CLI")]
 pub struct Cli {
@@ -47,6 +60,13 @@ pub enum Command {
         /// Create the workspace (and its namesake bookmark) before switching
         #[arg(short = 'c', long)]
         create: bool,
+        /// Create the new workspace with a Git worktree, so git-aware tools
+        /// see its branches (requires --create; default: jj decides)
+        #[arg(long, requires = "create", overrides_with = "no_colocate")]
+        colocate: bool,
+        /// Create the new workspace without a Git worktree (requires --create)
+        #[arg(long = "no-colocate", requires = "create", overrides_with = "colocate")]
+        no_colocate: bool,
     },
     /// Forget a workspace and move its directory to the tatami trash
     #[command(visible_alias = "rm")]
@@ -208,12 +228,82 @@ mod cli_should {
     fn switch_accepts_c_as_the_short_form_of_create() {
         let cli = Cli::try_parse_from(["tatami", "switch", "-c", "toto"]).expect("parse -c");
         match cli.command {
-            Command::Switch { name, create } => {
+            Command::Switch { name, create, .. } => {
                 assert!(create, "-c must set create");
                 assert_eq!(name.as_deref(), Some("toto"));
             }
             other => panic!("expected Switch, got: {other:?}"),
         }
+    }
+
+    #[test]
+    fn colocate_flag_marks_the_created_workspace_as_colocated() {
+        let cli = Cli::try_parse_from(["tatami", "switch", "-c", "toto", "--colocate"])
+            .expect("parse --colocate");
+        match cli.command {
+            Command::Switch { colocate, .. } => {
+                assert!(colocate, "--colocate must set colocate")
+            }
+            other => panic!("expected Switch, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_colocate_flag_marks_the_created_workspace_as_not_colocated() {
+        let cli = Cli::try_parse_from(["tatami", "switch", "-c", "toto", "--no-colocate"])
+            .expect("parse --no-colocate");
+        match cli.command {
+            Command::Switch { no_colocate, .. } => {
+                assert!(no_colocate, "--no-colocate must set no_colocate")
+            }
+            other => panic!("expected Switch, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn refuses_a_colocation_flag_without_create() {
+        for flag in ["--colocate", "--no-colocate"] {
+            let error = Cli::try_parse_from(["tatami", "switch", "toto", flag])
+                .expect_err("a colocation flag applies to a workspace being created");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "`{flag}` alone must be refused for lacking --create"
+            );
+        }
+    }
+
+    #[test]
+    fn lets_the_last_colocation_flag_win() {
+        fn parses(argv: &[&str]) -> (bool, bool) {
+            match Cli::try_parse_from(std::iter::once("tatami").chain(argv.iter().copied()))
+                .unwrap_or_else(|error| panic!("`tt {}` must parse: {error}", argv.join(" ")))
+                .command
+            {
+                Command::Switch {
+                    colocate,
+                    no_colocate,
+                    ..
+                } => (colocate, no_colocate),
+                other => panic!("expected Switch, got: {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            parses(&["switch", "-c", "toto", "--colocate", "--no-colocate"]),
+            (false, true)
+        );
+        assert_eq!(
+            parses(&["switch", "-c", "toto", "--no-colocate", "--colocate"]),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn combines_the_colocation_flags_into_one_choice() {
+        assert_eq!(colocation(false, false), None);
+        assert_eq!(colocation(true, false), Some(true));
+        assert_eq!(colocation(false, true), Some(false));
     }
 
     #[test]

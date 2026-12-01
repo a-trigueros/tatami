@@ -224,7 +224,7 @@ pub(crate) fn forget_and_trash(
 mod remove_should {
     use super::*;
     use crate::hook::NoGate;
-    use crate::jj::WcStatus;
+    use crate::jj::{Colocate, WcStatus};
     use std::cell::RefCell;
 
     struct FakeJj {
@@ -255,11 +255,20 @@ mod remove_should {
             Ok(self.workspaces.clone())
         }
 
-        fn workspace_add(&self, _name: &str, _destination: &Path) -> Result<(), JjError> {
+        fn workspace_add(
+            &self,
+            _name: &str,
+            _destination: &Path,
+            _colocate: Colocate,
+        ) -> Result<(), JjError> {
             panic!("not exercised by remove tests")
         }
 
         fn bookmark_create(&self, _name: &str, _workspace: &str) -> Result<(), JjError> {
+            panic!("not exercised by remove tests")
+        }
+
+        fn git_export(&self) -> Result<(), JjError> {
             panic!("not exercised by remove tests")
         }
 
@@ -330,6 +339,7 @@ mod remove_should {
             name: name.to_string(),
             root,
             is_current: current,
+            colocated: false,
             wc: WcStatus {
                 change: "szyooy".to_string(),
                 description: String::new(),

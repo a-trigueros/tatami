@@ -1,6 +1,6 @@
 # Tatami — plan de développement
 
-> Suivi de projet. Dernière mise à jour : 2026-11-21.
+> Suivi de projet. Dernière mise à jour : 2026-12-01.
 
 ## 1. Objet
 
@@ -28,13 +28,14 @@ Résolution : `~/.config/tatami/config.toml`, sinon fallback
 | 9 | Templates (révisé 2026-11-22) | `workspace-path` rendu en **strict** (variable inconnue = erreur, jamais vide) avec vars `workspace`/`branch`/`repo` ; hooks et aliases restent lenient jusqu'à la parité complète des vars worktrunk (M5). Le layout par défaut et les entrées de trash sanitize les noms : `feat/test` = **un** répertoire (`repo.feat-test`), jamais un sous-chemin |
 | 10 | Complétion dynamique (2026-11-22) | scripts zsh/bash **faits main** (pas clap_complete, dépendance retirée) : `switch`/`remove` → workspaces (courant exclu pour remove), `merge`/`rebase` → bookmarks, via la commande cachée `tatami __complete <cible>` (nom explicite requis — clap dériverait `complete`) ; enregistrée pour `tatami` **et** le wrapper `tt` ; échec = silence (candidates vides) |
 | 11 | Windows (2026-11-22) | **expérimental** : binaire `x86_64-pc-windows-msvc` publié en release (archive tar.gz + sha256) ; **la suite d'intégration tourne sous Windows en CI** (jj msvc officiel ; proofs zsh/bash gated unix — hooks/aliases invoquent `sh -c`, résolu par Git Bash) ; pas d'intégration shell — le wrapper `tt`/`cd` reste zsh/bash ; le fallback cross-device du trash matche `ErrorKind::CrossesDevices` (Windows ≠ errno 18) ; le wrapper PowerShell rejoint fish/nushell en M5 |
+| 12 | Colocation des workspaces (2026-12-01, [issue #7](https://github.com/a-trigueros/tatami/issues/7)) | clé `workspace-colocate` **tri-state** dans la config user **et** le config projet : absent → aucun flag à jj (comportement d'avant conservé), `true` → `--colocate`, `false` → `--no-colocate` ; priorité **flag > projet > user > jj** ; flags `tt switch -c <nom> [--colocate\|--no-colocate]` (refusés sans `-c`, le dernier gagne) ; `tt list` expose `colocated` (table + JSON) ; **aucune** commande dédiée pour l'existant (`jj git colocation enable` fait le travail depuis le workspace) ; `remove` inchangé (contrat jj épinglé, §8) |
 
 ## 3. Surface CLI cible (mapping `wt` → `tt`)
 
 | Worktrunk | Tatami | Adaptation jj |
 |---|---|---|
-| `wt switch` | `tt switch [nom]` | cd vers la racine du workspace ; sans argument = picker ; `-` = précédent ; **`--create <nom>`** crée le workspace + bookmark homonyme puis switch (parité worktrunk : il n'existe pas de `wt create` autonome) ; détection stale inutile (voir §9) |
-| `wt list` | `tt list` | statuts jj : `@` vide/divergent/conflict, retard vs bookmark principal, stale, présence disque ; `--format json` |
+| `wt switch` | `tt switch [nom]` | cd vers la racine du workspace ; sans argument = picker ; `-` = précédent ; **`--create <nom>`** crée le workspace + bookmark homonyme puis switch (parité worktrunk : il n'existe pas de `wt create` autonome), avec **`--colocate` / `--no-colocate`** (décision #12) pour trancher la colocation git de ce run ; détection stale inutile (voir §9) |
+| `wt list` | `tt list` | statuts jj : `@` vide/divergent/conflict, `colocated` (worktree git à la racine), retard vs bookmark principal, stale, présence disque ; `--format json` |
 | `wt create` | — | **n'existe pas en amont** : worktrunk crée via `switch --create`. Destination par défaut : `../<repo>.<workspace>` (frère du repo, hors working copy) |
 | `wt remove` | `tt remove <nom>` | garde-fous (commits non intégrés → refuser sans `--force`) ; `jj workspace forget` + rm du répertoire ; bookmark homonyme supprimé **par défaut** (`--keep-bookmark` pour le conserver) ; poubelle différée ; **protection spéciale workspace hôte** (§5) |
 | `wt merge` | `tt merge [cible]` | décrire/squasher `nom@` → rebaser sur la cible si besoin → avancer le bookmark cible (ff) → `jj git push` éventuel → retirer le workspace |
@@ -180,6 +181,42 @@ Chaque jalon livrera un binaire utilisable.
   divergent, conflict, retard vs principal.
 - Colocated (périmètre v1) : `.git` présent à côté de `.jj` ; l'état reste dans
   `.jj/tatami/` (uniforme), `jj` reste la seule interface.
+- **Colocation des workspaces (décision #12 ; contrats épinglés sur jj 0.47.1,
+  sondes + sources)** :
+  - `jj workspace add --colocate` / `--no-colocate` existent depuis jj 0.46.0
+    (PR [jj-vcs/jj#9941](https://github.com/jj-vcs/jj/pull/9941), mergée
+    2026-09-04 ; [changelog](https://github.com/jj-vcs/jj/blob/main/CHANGELOG.md)
+    du 2026-10-07). **Sans flag**, jj crée un worktree git ssi le workspace
+    courant est colocalisé **et** `git.colocate` est vrai (défaut : vrai) —
+    d'où le tri-state « absent = jj décide ».
+  - La colocation **se propage** : un enfant colocalisé est lui-même un
+    « workspace courant colocalisé » pour ses propres créations.
+  - Un enfant colocalisé porte un `.git` **fichier** `gitdir: …/worktrees/<nom
+    du répertoire>` — nommé d'après le *basename* du répertoire, pas le
+    `--name` jj ; l'entrée d'admin vit dans `<hôte>/.git/worktrees/` quand
+    l'hôte est colocalisé, sinon dans le dépôt nu interne
+    `<hôte>/.jj/repo/store/git/worktrees/`.
+  - **Export des refs** : jj exporte les bookmarks vers git après chaque
+    commande lancée **depuis un workspace colocalisé**. Depuis un workspace
+    *non* colocalisé, un bookmark créé **après** `workspace add --colocate`
+    n'est pas une branche git dans l'enfant tant qu'aucune commande jj n'a
+    tourné dedans — ou qu'un `jj git export` explicite n'a pas été lancé
+    (vérifié : `Nothing changed.` après coup, branche visible). Tatami lance
+    cet export **uniquement** sur `Colocate::Yes` (le seul cas où l'enfant
+    est colocalisé sans que l'appelant le soit).
+  - `WorkspaceRef` n'a **aucun** mot-clé de template pour la colocation (six
+    noms plausibles rejetés) et `jj git colocation status` coûte un processus
+    par workspace → tatami lit `<root>/.git` (dossier pour l'hôte, fichier
+    pour l'enfant).
+  - `jj workspace forget` **supprime** l'entrée d'admin du worktree quand le
+    répertoire existe encore (l'ordre de `tt remove` : forget puis trash ;
+    prouvé pour un enfant héritant et un enfant forcé) ;
+    répertoire déjà absent → l'entrée reste `prunable` (`git worktree
+    prune`). `git worktree remove` après un forget échoue : tatami ne doit
+    jamais l'appeler.
+  - `jj git colocation status/enable/disable` agissent sur un workspace
+    enfant (0.46.0+) — remède documenté pour les workspaces existants, sans
+    commande tatami dédiée.
 - Suppression : `jj workspace forget` ne touche pas au disque ; tatami fait
   forget + rm. Cas spécial workspace hôte → §5.
 - **Contrats épinglés empiriquement (jj 0.47.1)** : `jj workspace root` sort un
@@ -409,6 +446,48 @@ Notes épinglées (jj 0.47.1 + shells) :
 - [x] README.md (usage, config, état interne, développement)
 
 ### M4 — finition ✅ (2026-11-22)
+
+### Issue #7 — colocation des workspaces ✅ (2026-12-01)
+
+But : laisser les outils qui lisent des branches git (ex. code-review-graph)
+voir les bookmarks des workspaces tatami, le défaut étant décidé par un
+réglage. Décision #12, contrats jj en §8.
+
+- [x] `Colocate { Undecided, Yes, No }` (jj/mod.rs), 3ᵉ paramètre de
+      `Jj::workspace_add` : `Undecided` ne passe **aucun** flag (comportement
+      d'avant, préservé) ; `Yes`/`No` → `--colocate`/`--no-colocate`
+- [x] Clé `workspace-colocate` (kebab-case) typée sur `UserConfig` **et**
+      `ProjectConfig` (première clé native tatami — le projet peut exiger la
+      colocation de tous) ; `config::resolve_colocate(flag, projet, user)`
+      en `flag.or(projet).or(user)`
+- [x] CLI : `tt switch -c <nom> [--colocate | --no-colocate]` —
+      `requires = "create"` (refus au niveau parseur), `overrides_with`
+      croisés (le dernier gagne, comme dans jj) ; `cli::colocation` unified
+      les deux bools en `Option<bool>`
+- [x] `CreateArgs { name, template, colocate }` (l'arité de `create::run`
+      atteignait le seuil clippy) ; `SwitchArgs.colocate: Option<bool>` →
+      résolution dans `switch::run` contre les deux configs déjà portées par
+      `Hooks`
+- [x] `jj git export` après `bookmark create`, **sur `Yes` seulement** —
+      sinon la branche n'apparaît qu'après la première commande jj dans
+      l'enfant (contrat §8, découvert par un test rouge)
+- [x] `WorkspaceInfo.colocated` (`#[serde(default)]`, renseigné par
+      l'adaptateur via `<root>/.git`) ; `tt list` : flag `colocated` dans la
+      colonne des statuts (après les flags du `@`) + `"colocated": bool` en
+      JSON
+- [x] `tt config show` affiche `workspace-colocate: <valeur>` ou
+      `not set (jj decides)` ; la fonction écrit dans un writer injecté
+      (comme `cmd::list`) — d'abord `println!`, donc non testable
+- [x] `remove` **inchangé** : preuves que forget-puis-trash ne laisse aucune
+      entrée d'admin git du worktree (enfant héritant et enfant forcé)
+- [x] Harness : `TempRepo::init_non_colocated()` (l'hôte sans `.git`, là où
+      l'issue se joue), `add_workspace_with(flags)`, `capture_git_in`
+      (branches vues depuis un workspace, via `git for-each-ref`)
+- [x] README (réglage, priorité, remède pour l'existant, indicateur)
+- `shortcut:` le tableau texte marque `colocated` quand c'est **vrai** (donc
+      présent sur toutes les lignes d'un dépôt entièrement colocalisé) ;
+      marquer l'exception (`standalone`) à la place est un changement d'une
+      ligne dans `display_row`, à inverser au premier retour
 
 Reste (arrière-plan M5) : identité projet `host/owner/repo` + table
 `[projects]` du user config, `codename` bit-identique worktrunk, logs
