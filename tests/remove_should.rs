@@ -70,6 +70,62 @@ fn forgets_the_workspace_and_trashes_its_directory() {
     assert!(!ws2_root.exists());
 }
 
+/// The Git admin entry a colocated workspace's `.git` file points at,
+/// relative to its root — what `git worktree list` calls a worktree.
+fn git_admin_dir(root: &Path) -> std::path::PathBuf {
+    let dot_git =
+        fs::read_to_string(root.join(".git")).expect("a colocated workspace carries a `.git` file");
+    let gitdir = dot_git
+        .trim()
+        .strip_prefix("gitdir: ")
+        .expect("a gitdir pointer");
+    root.join(gitdir)
+}
+
+fn remove_leaves_no_git_worktree_entry_behind(setup: impl FnOnce() -> TempRepo, flags: &[&str]) {
+    let repo = setup();
+    repo.add_workspace_with("ws2", flags);
+    let ws2_root = repo.path().parent().unwrap().join("ws2");
+    let admin_dir = git_admin_dir(&ws2_root);
+    assert!(
+        admin_dir.exists(),
+        "precondition: `ws2` is a git worktree, with an admin entry at {}",
+        admin_dir.display()
+    );
+
+    let jj = CliJj::at(repo.path().clone());
+    let state_dir = tempfile::tempdir().unwrap();
+    let hooks = Hooks::none();
+    remove::run(
+        &jj,
+        remove_args("ws2", false, &state_dir.path().join(".jj/tatami"), &hooks),
+        &mut Vec::new(),
+        &mut NoGate,
+    )
+    .expect("remove ws2");
+
+    // Issue #7: tatami forgets before trashing, so the directory still
+    // exists when jj runs — and jj then drops the worktree entry. A stale
+    // one would linger as `prunable` in `git worktree list`.
+    assert!(
+        !admin_dir.exists(),
+        "the git worktree entry must be gone with the workspace: {}",
+        admin_dir.display()
+    );
+}
+
+#[test]
+fn leaves_no_git_worktree_entry_behind_for_an_inheriting_workspace() {
+    // The default path: a colocated host, a child that follows.
+    remove_leaves_no_git_worktree_entry_behind(TempRepo::init, &[]);
+}
+
+#[test]
+fn leaves_no_git_worktree_entry_behind_for_a_bridged_workspace() {
+    // Forced colocation from a host that is not (issue #7).
+    remove_leaves_no_git_worktree_entry_behind(TempRepo::init_non_colocated, &["--colocate"]);
+}
+
 #[test]
 fn refuses_the_current_workspace_and_the_host() {
     let repo = TempRepo::init();

@@ -66,10 +66,18 @@ mod complete_should {
             self.calls.borrow_mut().push("workspaces".to_string());
             Ok(self.workspaces.clone())
         }
-        fn workspace_add(&self, _: &str, _: &std::path::Path) -> Result<(), JjError> {
+        fn workspace_add(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: crate::jj::Colocate,
+        ) -> Result<(), JjError> {
             unimplemented!()
         }
         fn bookmark_create(&self, _: &str, _: &str) -> Result<(), JjError> {
+            unimplemented!()
+        }
+        fn git_export(&self) -> Result<(), JjError> {
             unimplemented!()
         }
         fn workspace_forget(&self, _: &str) -> Result<(), JjError> {
@@ -122,6 +130,7 @@ mod complete_should {
             name: name.to_string(),
             root: None,
             is_current: current,
+            colocated: false,
             wc: crate::jj::WcStatus {
                 change: String::new(),
                 description: String::new(),

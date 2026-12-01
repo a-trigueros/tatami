@@ -24,6 +24,16 @@ impl TempRepo {
     /// `jj git init repo` with an isolated author config (`JJ_CONFIG`), so
     /// tests never touch the developer's real jj config.
     pub fn init() -> Self {
+        Self::init_with(&[])
+    }
+
+    /// Same, `--no-colocate`: the host carries no `.git`, so jj gives the
+    /// workspaces created from it no Git worktree unless asked (issue #7).
+    pub fn init_non_colocated() -> Self {
+        Self::init_with(&["--no-colocate"])
+    }
+
+    fn init_with(colocation: &[&str]) -> Self {
         let dir = TempDir::new().expect("tempdir for test repo");
         let config_path = dir.path().join("jj-config.toml");
         std::fs::write(
@@ -36,6 +46,7 @@ impl TempRepo {
         let output = Command::new("jj")
             .arg("git")
             .arg("init")
+            .args(colocation)
             .arg(&repo_path)
             // The repo dir does not exist yet; run from the temp dir itself.
             .current_dir(dir.path())
@@ -88,6 +99,23 @@ impl TempRepo {
         self.capture_jj_in(&self.dir.path().join("repo"), args)
     }
 
+    /// Runs git inside a workspace and returns trimmed stdout (needs the
+    /// `git` binary) — the Git-side view of what colocation buys.
+    pub fn capture_git_in(&self, workspace: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(workspace)
+            .output()
+            .expect("git binary must be installed and on PATH");
+        assert!(
+            output.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
     /// Root of the freshly created repo. Canonicalized because jj resolves
     /// symlinks in the paths it prints (macOS `/var` → `/private/var`).
     pub fn path(&self) -> PathBuf {
@@ -117,9 +145,18 @@ impl TempRepo {
 
     /// Adds a secondary workspace as a sibling directory of the repo root.
     pub fn add_workspace(&self, name: &str) {
+        self.add_workspace_with(name, &[]);
+    }
+
+    /// Same, with extra `jj workspace add` flags (`--colocate`,
+    /// `--no-colocate`).
+    pub fn add_workspace_with(&self, name: &str, flags: &[&str]) {
         let path = self.outside_dir().join(name);
         let path_str = path.to_str().expect("utf-8 temp path");
-        self.run_jj(&["workspace", "add", path_str]);
+        let mut args = vec!["workspace", "add"];
+        args.extend(flags);
+        args.push(path_str);
+        self.run_jj(&args);
     }
 
     /// Publishes `bookmark` to a throwaway `origin` (needs the `git` binary).

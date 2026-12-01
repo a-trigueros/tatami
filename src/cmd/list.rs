@@ -54,6 +54,9 @@ fn display_row(workspace: &WorkspaceInfo) -> ListRow {
     if workspace.wc.divergent {
         flags.push("divergent");
     }
+    if workspace.colocated {
+        flags.push("colocated");
+    }
     let flags = if flags.is_empty() {
         String::new()
     } else {
@@ -122,6 +125,7 @@ mod display_row_should {
             name: "ws".to_string(),
             root,
             is_current: false,
+            colocated: false,
             wc: WcStatus {
                 change: "szyooy".to_string(),
                 description: description.to_string(),
@@ -180,6 +184,22 @@ mod display_row_should {
         let row = display_row(&ws);
 
         assert_eq!(row.flags, "(empty, conflict, divergent)");
+    }
+
+    #[test]
+    fn flags_a_colocated_workspace_after_its_working_copy_ones() {
+        // Issue #7: the flag tells git-aware tools will see the branches.
+        let plain = info(None, "d");
+        assert!(
+            display_row(&plain).flags.is_empty(),
+            "a non-colocated workspace carries no flag"
+        );
+
+        let mut bridged = info(None, "d");
+        bridged.wc.empty = true;
+        bridged.colocated = true;
+
+        assert_eq!(display_row(&bridged).flags, "(empty, colocated)");
     }
 
     #[test]
@@ -298,106 +318,145 @@ mod format_should {
     use super::*;
     use crate::jj::WcStatus;
 
-    #[test]
-    fn json_output_is_an_array_of_serialized_workspaces() {
-        struct OneWorkspace;
-        impl Jj for OneWorkspace {
-            fn workspace_root(&self) -> Result<std::path::PathBuf, JjError> {
-                unimplemented!()
-            }
-
-            fn workspaces(&self) -> Result<Vec<WorkspaceInfo>, JjError> {
-                Ok(vec![WorkspaceInfo {
-                    name: "ws1".to_string(),
-                    root: Some(std::path::PathBuf::from("/repo/ws1")),
-                    is_current: false,
-                    wc: WcStatus {
-                        change: "szyooy".to_string(),
-                        description: "hello".to_string(),
-                        empty: true,
-                        conflict: false,
-                        divergent: false,
-                    },
-                }])
-            }
-
-            fn workspace_add(
-                &self,
-                _name: &str,
-                _destination: &std::path::Path,
-            ) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn bookmark_create(&self, _name: &str, _workspace: &str) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn workspace_forget(&self, _name: &str) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn abandon(&self, _revset: &str) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn bookmark_delete(&self, _name: &str) -> Result<bool, JjError> {
-                unimplemented!()
-            }
-
-            fn bookmark_names(&self) -> Result<Vec<String>, JjError> {
-                unimplemented!()
-            }
-
-            fn bookmark_commit_id(&self, _name: &str) -> Result<String, JjError> {
-                unimplemented!()
-            }
-
-            fn revset_count(&self, _revset: &str) -> Result<usize, JjError> {
-                unimplemented!()
-            }
-
-            fn revset_commit_ids(&self, _revset: &str) -> Result<Vec<String>, JjError> {
-                unimplemented!()
-            }
-
-            fn rebase(&self, _source: &str, _destination: &str) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn bookmark_set(&self, _name: &str, _revision: &str) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn workspace_update_stale(&self) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn commit(&self, _message: &str) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn squash(&self) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn push_bookmark(&self, _name: &str) -> Result<(), JjError> {
-                unimplemented!()
-            }
-
-            fn diff(&self) -> Result<String, JjError> {
-                unimplemented!()
-            }
+    /// Serves one workspace as jj reported it.
+    struct Single(WorkspaceInfo);
+    impl Jj for Single {
+        fn workspace_root(&self) -> Result<std::path::PathBuf, JjError> {
+            unimplemented!()
         }
 
+        fn workspaces(&self) -> Result<Vec<WorkspaceInfo>, JjError> {
+            Ok(vec![self.0.clone()])
+        }
+
+        fn workspace_add(
+            &self,
+            _name: &str,
+            _destination: &std::path::Path,
+            _colocate: crate::jj::Colocate,
+        ) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn bookmark_create(&self, _name: &str, _workspace: &str) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn git_export(&self) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn workspace_forget(&self, _name: &str) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn abandon(&self, _revset: &str) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn bookmark_delete(&self, _name: &str) -> Result<bool, JjError> {
+            unimplemented!()
+        }
+
+        fn bookmark_names(&self) -> Result<Vec<String>, JjError> {
+            unimplemented!()
+        }
+
+        fn bookmark_commit_id(&self, _name: &str) -> Result<String, JjError> {
+            unimplemented!()
+        }
+
+        fn revset_count(&self, _revset: &str) -> Result<usize, JjError> {
+            unimplemented!()
+        }
+
+        fn revset_commit_ids(&self, _revset: &str) -> Result<Vec<String>, JjError> {
+            unimplemented!()
+        }
+
+        fn rebase(&self, _source: &str, _destination: &str) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn bookmark_set(&self, _name: &str, _revision: &str) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn workspace_update_stale(&self) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn commit(&self, _message: &str) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn squash(&self) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn push_bookmark(&self, _name: &str) -> Result<(), JjError> {
+            unimplemented!()
+        }
+
+        fn diff(&self) -> Result<String, JjError> {
+            unimplemented!()
+        }
+    }
+
+    fn ws1() -> WorkspaceInfo {
+        WorkspaceInfo {
+            name: "ws1".to_string(),
+            root: Some(std::path::PathBuf::from("/repo/ws1")),
+            is_current: false,
+            colocated: false,
+            wc: WcStatus {
+                change: "szyooy".to_string(),
+                description: "hello".to_string(),
+                empty: true,
+                conflict: false,
+                divergent: false,
+            },
+        }
+    }
+
+    #[test]
+    fn json_output_is_an_array_of_serialized_workspaces() {
         let mut out = Vec::new();
-        run(&OneWorkspace, Format::Json, &mut out).unwrap();
+        run(&Single(ws1()), Format::Json, &mut out).unwrap();
 
         let rendered = String::from_utf8(out).unwrap();
         assert!(
             rendered.contains("\"name\": \"ws1\"")
                 && rendered.contains("\"description\": \"hello\""),
             "json was: {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn json_output_carries_the_colocation_of_each_workspace() {
+        // Issue #7: scripts reading `tt list --format json` get the fact the
+        // text table shows as a flag — both values, not just the exception.
+        let bridged = WorkspaceInfo {
+            colocated: true,
+            ..ws1()
+        };
+
+        let mut plain = Vec::new();
+        let mut bridged_out = Vec::new();
+        run(&Single(ws1()), Format::Json, &mut plain).unwrap();
+        run(&Single(bridged), Format::Json, &mut bridged_out).unwrap();
+
+        assert!(
+            String::from_utf8(plain)
+                .unwrap()
+                .contains("\"colocated\": false"),
+            "a non-colocated workspace must say so"
+        );
+        assert!(
+            String::from_utf8(bridged_out)
+                .unwrap()
+                .contains("\"colocated\": true"),
+            "a colocated workspace must say so"
         );
     }
 }

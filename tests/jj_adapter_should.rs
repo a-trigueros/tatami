@@ -62,3 +62,50 @@ fn lists_workspaces_with_root_and_working_copy_status() {
     assert!(ws2.wc.empty);
     assert_eq!(ws2.wc.description, "");
 }
+
+#[test]
+fn reports_whether_each_workspace_is_colocated() {
+    // Issue #7. From a host jj does not colocate, each workspace's `.git`
+    // follows the flag it was created with — a file for a bridged child.
+    let repo = TempRepo::init_non_colocated();
+    repo.add_workspace_with("bridged", &["--colocate"]);
+    repo.add_workspace_with("plain", &["--no-colocate"]);
+
+    let jj = CliJj::at(repo.path().clone());
+    let mut colocation: Vec<(String, bool)> = jj
+        .workspaces()
+        .unwrap()
+        .into_iter()
+        .map(|w| (w.name, w.colocated))
+        .collect();
+    colocation.sort();
+
+    assert_eq!(
+        colocation,
+        vec![
+            ("bridged".to_string(), true),
+            ("default".to_string(), false),
+            ("plain".to_string(), false),
+        ]
+    );
+}
+
+#[test]
+fn reports_a_colocated_host_and_its_inheriting_child_as_colocated() {
+    // The host's `.git` is a directory, a child's a file: both count.
+    let repo = TempRepo::init();
+    repo.add_workspace("ws2");
+
+    let jj = CliJj::at(repo.path().clone());
+    let colocation: Vec<(String, bool)> = jj
+        .workspaces()
+        .unwrap()
+        .into_iter()
+        .map(|w| (w.name, w.colocated))
+        .collect();
+
+    assert_eq!(
+        colocation,
+        vec![("default".to_string(), true), ("ws2".to_string(), true),]
+    );
+}

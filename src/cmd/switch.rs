@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::cmd::create::{self, CreateError};
+use crate::cmd::create::{self, CreateArgs, CreateError};
 use crate::hook::{self, ApprovalGate, HookContext, HookError, HookPhase, Hooks};
 use crate::jj::{Jj, JjError, WorkspaceInfo};
 use crate::state::{StateError, WorkspaceState};
@@ -24,6 +24,9 @@ pub struct SwitchArgs<'a> {
     pub name: Option<&'a str>,
     /// `--create <name>`: create the workspace, then switch to it.
     pub create: bool,
+    /// `--colocate`/`--no-colocate` (issue #7): the per-run choice for the
+    /// workspace being created, winning over both config levels.
+    pub colocate: Option<bool>,
     /// Hook sources: `workspace-path` template from the user side plus the
     /// lifecycle hooks (user first, project second, approval-gated).
     pub hooks: &'a Hooks<'a>,
@@ -51,8 +54,15 @@ pub fn run(
         (true, Some(name)) => {
             create::run(
                 jj,
-                name,
-                args.hooks.user.and_then(|u| u.workspace_path()),
+                CreateArgs {
+                    name,
+                    template: args.hooks.user.and_then(|u| u.workspace_path()),
+                    colocate: crate::config::resolve_colocate(
+                        args.colocate,
+                        args.hooks.project.and_then(|p| p.workspace_colocate),
+                        args.hooks.user.and_then(|u| u.workspace_colocate),
+                    ),
+                },
                 args.current_root,
                 args.home,
                 crate::hook::HookParts {
@@ -234,7 +244,7 @@ mod switch_should {
     use super::*;
     use crate::config::schema::UserConfig;
     use crate::hook::NoGate;
-    use crate::jj::WcStatus;
+    use crate::jj::{Colocate, WcStatus};
     use pretty_assertions::assert_eq;
     use std::cell::RefCell;
     use std::io::Cursor;
@@ -256,12 +266,17 @@ mod switch_should {
             &self,
             _name: &str,
             _destination: &std::path::Path,
+            _colocate: Colocate,
         ) -> Result<(), JjError> {
             panic!("FakeJj::workspace_add is not exercised by switch tests")
         }
 
         fn bookmark_create(&self, _name: &str, _workspace: &str) -> Result<(), JjError> {
             panic!("FakeJj::bookmark_create is not exercised by switch tests")
+        }
+
+        fn git_export(&self) -> Result<(), JjError> {
+            panic!("FakeJj::git_export is not exercised by switch tests")
         }
 
         fn workspace_forget(&self, _name: &str) -> Result<(), JjError> {
@@ -359,6 +374,7 @@ mod switch_should {
             name: name.to_string(),
             root: Some(PathBuf::from(root)),
             is_current: current,
+            colocated: false,
             wc: WcStatus {
                 change: "szyooy".to_string(),
                 description: String::new(),
@@ -390,6 +406,7 @@ mod switch_should {
             SwitchArgs {
                 name,
                 create: false,
+                colocate: None,
                 hooks: &hooks,
                 current_root: Path::new("/repo/default"),
                 home: Path::new("/home/u"),
@@ -428,6 +445,7 @@ mod switch_should {
             SwitchArgs {
                 name: None,
                 create: true,
+                colocate: None,
                 hooks: &hooks,
                 current_root: Path::new("/repo/default"),
                 home: Path::new("/home/u"),
@@ -455,6 +473,7 @@ mod switch_should {
             SwitchArgs {
                 name: Some("ws2"),
                 create: false,
+                colocate: None,
                 hooks: &hooks,
                 current_root: scratch.path(),
                 home: Path::new("/home/u"),
