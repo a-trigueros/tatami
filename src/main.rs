@@ -7,6 +7,9 @@ use tatami::{approvals, cmd, config, hook, jj, paths, state};
 
 fn main() {
     let cli = Cli::parse();
+    if cli.command.sweeps_trash() {
+        sweep_expired_trash();
+    }
 
     match cli.command {
         Command::List { format } => {
@@ -590,6 +593,17 @@ fn shell_env() -> cmd::shell::ShellEnv {
     cmd::shell::ShellEnv {
         env_shell: std::env::var("SHELL").ok(),
     }
+}
+
+/// Housekeeping before the command (issue #6). Best effort and stderr only:
+/// `tt switch` prints a path on stdout that the wrapper cds into.
+fn sweep_expired_trash() {
+    // No home or no cwd: nothing to read the retention from. The commands
+    // that need the environment report it themselves.
+    let (Ok(env), Ok(cwd)) = (paths::ConfigEnv::from_env(), std::env::current_dir()) else {
+        return;
+    };
+    cmd::sweep::run(&env, &cwd, now_millis(), &mut std::io::stderr());
 }
 
 /// The injected clock for trash naming. One read, at the boundary.

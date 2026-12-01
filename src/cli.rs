@@ -33,6 +33,22 @@ pub fn colocation(colocate: bool, no_colocate: bool) -> Option<bool> {
     }
 }
 
+impl Command {
+    /// Whether running this command first sweeps expired trash entries
+    /// (issue #6). Completion runs on every tab press and must never write
+    /// a word; the shell integration prints a script to stdout and needs no
+    /// repo — neither sweeps.
+    pub fn sweeps_trash(&self) -> bool {
+        !matches!(
+            self,
+            Command::Complete { .. }
+                | Command::Config {
+                    command: ConfigCommand::Shell { .. }
+                }
+        )
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(name = "tatami", version, about = "Tatami CLI")]
 pub struct Cli {
@@ -323,6 +339,51 @@ mod cli_should {
                 assert!(keep_bookmark, "--keep-bookmark must keep it");
             }
             other => panic!("expected Remove, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sweeps_the_trash_before_every_other_command() {
+        let commands: &[&[&str]] = &[
+            &["ls"],
+            &["sw", "ws2"],
+            &["rm", "ws2"],
+            &["rb"],
+            &["mg", "main"],
+            &["step", "squash"],
+            &["config", "show"],
+            &["config", "state", "show"],
+            &["config", "approvals", "add", "pre-start", "make"],
+            &["my-alias"],
+        ];
+        for argv in commands {
+            let cli = Cli::try_parse_from(std::iter::once("tatami").chain(argv.iter().copied()))
+                .unwrap_or_else(|error| panic!("`tt {}` must parse: {error}", argv.join(" ")));
+            assert!(
+                cli.command.sweeps_trash(),
+                "`tt {}` must sweep the trash first",
+                argv.join(" ")
+            );
+        }
+    }
+
+    #[test]
+    fn never_sweeps_the_trash_for_completion_or_shell_integration() {
+        // Completion runs on every tab press and must never write a word;
+        // the shell integration prints a script to stdout and needs no repo.
+        let commands: &[&[&str]] = &[
+            &["__complete", "switch"],
+            &["config", "shell", "init"],
+            &["config", "shell", "completion", "zsh"],
+        ];
+        for argv in commands {
+            let cli = Cli::try_parse_from(std::iter::once("tatami").chain(argv.iter().copied()))
+                .unwrap_or_else(|error| panic!("`tt {}` must parse: {error}", argv.join(" ")));
+            assert!(
+                !cli.command.sweeps_trash(),
+                "`tt {}` must stay silent and sweep nothing",
+                argv.join(" ")
+            );
         }
     }
 

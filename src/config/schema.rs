@@ -96,6 +96,12 @@ pub struct UserConfig {
     /// with `tt switch -c --colocate/--no-colocate`.
     #[serde(rename = "workspace-colocate")]
     pub workspace_colocate: Option<bool>,
+    /// How long removed workspace directories stay recoverable in the
+    /// trash before the automatic sweep purges them (issue #6). Unset means
+    /// forever — purging is opt-in, trashed directories hold ignored files
+    /// that may exist nowhere else.
+    #[serde(rename = "trash-retention")]
+    trash_retention: Option<crate::state::Retention>,
     #[serde(rename = "pre-switch")]
     pre_switch: Option<CommandSpec>,
     #[serde(rename = "post-switch")]
@@ -126,6 +132,11 @@ pub struct UserConfig {
 }
 
 impl UserConfig {
+    /// The configured trash retention, if the user opted into purging.
+    pub fn trash_retention(&self) -> Option<crate::state::Retention> {
+        self.trash_retention
+    }
+
     /// Workspace location template: `workspace-path`, else legacy
     /// `worktree-path`. Returned raw — variable expansion is a later
     /// milestone's job (M4), never the loader's.
@@ -311,5 +322,43 @@ mod workspace_colocate_should {
 
         assert_eq!(user.workspace_colocate, None);
         assert_eq!(project.workspace_colocate, None);
+    }
+}
+
+#[cfg(test)]
+mod trash_retention_should {
+    use super::*;
+
+    #[test]
+    fn reads_a_textual_duration_from_the_user_config() {
+        let config: UserConfig = toml::from_str("trash-retention = \"7d\"\n").unwrap();
+
+        assert_eq!(
+            config.trash_retention(),
+            Some("7d".parse().expect("7d is a retention"))
+        );
+    }
+
+    #[test]
+    fn keeps_trashed_directories_forever_when_the_key_is_absent() {
+        let config: UserConfig = toml::from_str("workspace-colocate = true\n").unwrap();
+
+        assert_eq!(
+            config.trash_retention(),
+            None,
+            "purging is opt-in: nothing is ever deleted unasked"
+        );
+    }
+
+    #[test]
+    fn fails_the_config_load_rather_than_ignoring_an_invalid_retention() {
+        let error = toml::from_str::<UserConfig>("trash-retention = \"7 days\"\n").unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("invalid trash retention `7 days`"),
+            "the user must learn what is wrong, got: {error}"
+        );
     }
 }
