@@ -7,8 +7,12 @@
 //!   a path relative to that workspace's `.jj` directory (jj-private format,
 //!   verified empirically on jj 0.47.1).
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 /// Tatami's repo-global state, persisted under the host workspace's
@@ -156,6 +160,155 @@ pub fn trash_entries(state_dir: &Path) -> Result<Vec<PathBuf>, StateError> {
     entries.sort();
     Ok(entries)
 }
+
+/// How long a trashed workspace directory stays recoverable before the
+/// sweep purges it — `trash-retention` in the user config (issue #6).
+/// Holds unix milliseconds: the unit of trash entry names and of the
+/// injected clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retention(u64);
+
+const HOUR_MILLIS: u64 = 60 * 60 * 1_000;
+const DAY_MILLIS: u64 = 24 * HOUR_MILLIS;
+
+#[derive(Debug, Error)]
+#[error("invalid trash retention `{raw}`: expected `<n>d` or `<n>h`, e.g. `7d`")]
+pub struct RetentionError {
+    raw: String,
+}
+
+/// Parsed through [`FromStr`], so an invalid value fails the config load
+/// instead of being ignored.
+impl<'de> Deserialize<'de> for Retention {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        raw.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+impl fmt::Display for Retention {
+    /// Canonical `<n>d`, else `<n>h` — by construction a whole number of hours.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_multiple_of(DAY_MILLIS) {
+            write!(f, "{}d", self.0 / DAY_MILLIS)
+        } else {
+            write!(f, "{}h", self.0 / HOUR_MILLIS)
+        }
+    }
+}
+
+impl Retention {
+    /// The retention in unix milliseconds.
+    pub fn as_millis(self) -> u64 {
+        self.0
+    }
+}
+
+impl FromStr for Retention {
+    type Err = RetentionError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        // By last character, not by byte offset: a multi-byte suffix must
+        // never split a char boundary.
+        let mut characters = raw.chars();
+        let unit_millis = match characters.next_back() {
+            Some('d') => DAY_MILLIS,
+            Some('h') => HOUR_MILLIS,
+            Some(_) | None => return Err(invalid(raw)),
+        };
+        characters
+            .as_str()
+            .parse::<u32>()
+            // No overflow: a u32 of days stays far below u64::MAX millis.
+            .map(|amount| Self(u64::from(amount) * unit_millis))
+            .map_err(|_| invalid(raw))
+    }
+}
+
+fn invalid(raw: &str) -> RetentionError {
+    RetentionError {
+        raw: raw.to_string(),
+    }
+}
+
+/// Outcome of a [`sweep_trash`]: what was purged, and what resisted. Best
+/// effort — one entry stops none of the others.
+#[derive(Debug, Default)]
+pub struct SweepReport {
+    pub purged: Vec<PathBuf>,
+    pub failed: Vec<SweepFailure>,
+}
+
+/// What the sweep could not do, with the filesystem's reason.
+#[derive(Debug, Error)]
+pub enum SweepFailure {
+    #[error("cannot sweep the trash: {source}")]
+    List {
+        #[source]
+        source: StateError,
+    },
+    #[error("cannot remove expired trash entry {entry}: {source}")]
+    Remove {
+        entry: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Purges every trash entry at least `retention` old at `now_millis`.
+pub fn sweep_trash(state_dir: &Path, retention: Retention, now_millis: u64) -> SweepReport {
+    let mut report = SweepReport {
+        purged: Vec::new(),
+        failed: Vec::new(),
+    };
+    let entries = trash_entries(state_dir).unwrap_or_else(|source| {
+        report.failed.push(SweepFailure::List { source });
+        Vec::new()
+    });
+    for entry in entries {
+        if !trashed_at(&entry)
+            .is_some_and(|at| now_millis.saturating_sub(at) >= retention.as_millis())
+        {
+            continue;
+        }
+        match remove_entry(&entry) {
+            Ok(()) => report.purged.push(entry),
+            Err(source) => report.failed.push(SweepFailure::Remove { entry, source }),
+        }
+    }
+    report
+}
+
+/// A trash entry is whatever sits in the directory: a directory tatami
+/// moved there, or a stray file — both go the same way.
+fn remove_entry(entry: &Path) -> std::io::Result<()> {
+    if entry.is_dir() {
+        fs::remove_dir_all(entry)
+    } else {
+        fs::remove_file(entry)
+    }
+}
+
+/// When the entry was trashed, read from the `<millis>` suffix `tt remove`
+/// gives it. `None` for anything not named that way: an entry that cannot be
+/// dated cannot be proven expired, so it is never purged.
+fn trashed_at(entry: &Path) -> Option<u64> {
+    let at = entry
+        .file_name()?
+        .to_str()?
+        .rsplit_once('-')?
+        .1
+        .parse()
+        .ok()?;
+    (at >= EARLIEST_TRASHED_AT).then_some(at)
+}
+
+/// September 2001 in unix millis. Nothing tatami trashed can predate it, so
+/// a smaller number is part of a hand-made name (`backup-2024`), not a clock.
+const EARLIEST_TRASHED_AT: u64 = 1_000_000_000_000;
 
 /// Empties the trash — destructive: trashed directories hold files that may
 /// exist nowhere else (ignored files like `.env`). Callers must guard.
@@ -410,5 +563,220 @@ mod trash_should {
         clear_trash(state.path()).unwrap();
 
         assert_eq!(trash_entries(state.path()).unwrap(), Vec::<PathBuf>::new());
+    }
+}
+
+#[cfg(test)]
+mod sweep_trash_should {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    const DAY: u64 = 24 * 60 * 60 * 1_000;
+    /// A realistic clock: November 2026.
+    const NOW: u64 = 1_796_000_000_000;
+
+    /// Any directory dropped in the trash, under the exact `name` given.
+    fn entry(state: &Path, name: &str) -> PathBuf {
+        let entry = trash_dir(state).join(name);
+        fs::create_dir_all(&entry).unwrap();
+        fs::write(entry.join(".env"), "SECRET=1").unwrap();
+        entry
+    }
+
+    /// A trashed workspace directory as `tt remove` leaves it, named with the
+    /// millis of its removal.
+    fn trashed(state: &Path, name: &str, at: u64) -> PathBuf {
+        entry(state, &format!("{name}-{at}"))
+    }
+
+    #[test]
+    fn purges_an_entry_older_than_the_retention() {
+        let state = tempfile::tempdir().unwrap();
+        let expired = trashed(state.path(), "ws", NOW - DAY - 1);
+
+        let report = sweep_trash(state.path(), "1d".parse().unwrap(), NOW);
+
+        assert_eq!(report.purged, vec![expired.clone()]);
+        assert!(!expired.exists(), "the directory is gone");
+    }
+
+    #[test]
+    fn keeps_an_entry_younger_than_the_retention() {
+        let state = tempfile::tempdir().unwrap();
+        let fresh = trashed(state.path(), "ws", NOW - DAY + 1);
+
+        let report = sweep_trash(state.path(), "1d".parse().unwrap(), NOW);
+
+        assert_eq!(report.purged, Vec::<PathBuf>::new());
+        assert!(fresh.join(".env").exists(), "still recoverable");
+    }
+
+    #[test]
+    fn purges_an_entry_exactly_at_the_retention() {
+        // The retention is an expiry, not a grace period: reached means purged.
+        let state = tempfile::tempdir().unwrap();
+        let reached = trashed(state.path(), "ws", NOW - DAY);
+
+        let report = sweep_trash(state.path(), "1d".parse().unwrap(), NOW);
+
+        assert_eq!(report.purged, vec![reached]);
+    }
+
+    #[test]
+    fn never_purges_an_entry_whose_name_carries_no_timestamp() {
+        // Not produced by `tt remove`: undatable, so not provably expired —
+        // even under a zero retention.
+        let state = tempfile::tempdir().unwrap();
+        for undatable in ["manual-copy", "ws", "ws-not-a-date", "123"] {
+            entry(state.path(), undatable);
+        }
+
+        let report = sweep_trash(state.path(), "0d".parse().unwrap(), NOW);
+
+        assert_eq!(report.purged, Vec::<PathBuf>::new());
+        assert_eq!(trash_entries(state.path()).unwrap().len(), 4, "all kept");
+    }
+
+    #[test]
+    fn never_purges_an_entry_whose_suffix_is_not_a_unix_timestamp() {
+        // A hand-made `backup-2024` parses as an integer: read as millis it
+        // would date from 1970 and be purged on sight.
+        let state = tempfile::tempdir().unwrap();
+        for handmade in ["backup-2024", "ws-456", "ws-000000000000000999"] {
+            entry(state.path(), handmade);
+        }
+
+        let report = sweep_trash(state.path(), "0d".parse().unwrap(), NOW);
+
+        assert_eq!(report.purged, Vec::<PathBuf>::new());
+        assert_eq!(trash_entries(state.path()).unwrap().len(), 3, "all kept");
+    }
+
+    #[test]
+    fn purges_every_dated_entry_under_a_zero_retention() {
+        // `"0d"` is the opt-in out of the trash: the next command removes
+        // what the previous one trashed, however recent.
+        let state = tempfile::tempdir().unwrap();
+        let just_now = trashed(state.path(), "ws", NOW);
+
+        let report = sweep_trash(state.path(), "0d".parse().unwrap(), NOW);
+
+        assert_eq!(report.purged, vec![just_now]);
+    }
+
+    #[test]
+    fn purges_a_stray_file_past_the_retention_like_any_entry() {
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir_all(trash_dir(state.path())).unwrap();
+        let stray = trash_dir(state.path()).join(format!("notes-{}", NOW - 2 * DAY));
+        fs::write(&stray, "left by hand").unwrap();
+
+        let report = sweep_trash(state.path(), "1d".parse().unwrap(), NOW);
+
+        assert_eq!(report.purged, vec![stray.clone()]);
+        assert!(!stray.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn reports_an_entry_that_resists_removal_and_still_purges_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = tempfile::tempdir().unwrap();
+        let stuck = trashed(state.path(), "stuck", NOW - 2 * DAY);
+        let expired = trashed(state.path(), "ws", NOW - 2 * DAY);
+        // Read-only directory: its child cannot be unlinked.
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let report = sweep_trash(state.path(), "1d".parse().unwrap(), NOW);
+
+        // Let the temp dir clean itself up.
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            report.purged,
+            vec![expired],
+            "one stuck entry stops nothing"
+        );
+        assert!(matches!(
+            report.failed[..],
+            [SweepFailure::Remove { ref entry, .. }] if entry == &stuck
+        ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn reports_a_trash_directory_it_cannot_list() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = tempfile::tempdir().unwrap();
+        fs::create_dir_all(trash_dir(state.path())).unwrap();
+        // Writable but unreadable: listing it fails.
+        fs::set_permissions(trash_dir(state.path()), fs::Permissions::from_mode(0o333)).unwrap();
+
+        let report = sweep_trash(state.path(), "1d".parse().unwrap(), NOW);
+
+        // Let the temp dir clean itself up.
+        fs::set_permissions(trash_dir(state.path()), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(report.purged.is_empty());
+        assert!(matches!(
+            report.failed[..],
+            [SweepFailure::List {
+                source: StateError::ReadFile { ref path, .. }
+            }] if path == &trash_dir(state.path())
+        ));
+    }
+}
+
+#[cfg(test)]
+mod retention_should {
+    use super::*;
+
+    #[test]
+    fn refuses_a_retention_without_a_unit() {
+        let error = "7".parse::<Retention>().unwrap_err();
+
+        assert!(
+            error.to_string().contains("expected `<n>d` or `<n>h`"),
+            "the error must tell the user the expected shape, got: {error}"
+        );
+    }
+
+    #[test]
+    fn reads_days_as_milliseconds() {
+        assert_eq!(
+            "7d".parse::<Retention>().unwrap().as_millis(),
+            7 * 24 * 60 * 60 * 1_000
+        );
+    }
+
+    #[test]
+    fn reads_hours_as_milliseconds() {
+        assert_eq!(
+            "12h".parse::<Retention>().unwrap().as_millis(),
+            12 * 60 * 60 * 1_000
+        );
+    }
+
+    #[test]
+    fn refuses_retentions_outside_the_number_and_unit_shape() {
+        for raw in ["", "-1d", "99999999999d", "7D", " 7d", "7days"] {
+            assert!(
+                raw.parse::<Retention>().is_err(),
+                "`{raw}` must be refused, not guessed"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_zero_as_a_retention_that_purges_at_the_next_command() {
+        assert_eq!("0d".parse::<Retention>().unwrap().as_millis(), 0);
+    }
+
+    #[test]
+    fn refuses_a_retention_whose_amount_is_not_a_number() {
+        assert!(
+            "xd".parse::<Retention>().is_err(),
+            "the unit alone does not make a retention"
+        );
     }
 }

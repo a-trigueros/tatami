@@ -14,6 +14,7 @@ pub mod rebase;
 pub mod remove;
 pub mod shell;
 pub mod step;
+pub mod sweep;
 pub mod switch;
 
 use crate::jj::{Jj, JjError};

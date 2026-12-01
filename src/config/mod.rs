@@ -154,6 +154,11 @@ pub fn config_show(env: &ConfigEnv, out: &mut dyn std::io::Write) -> Result<(), 
         None => writeln!(out, "workspace-colocate: not set (jj decides)"),
     }
     .map_err(|source| ConfigError::OutputWrite { source })?;
+    match loaded.config.trash_retention() {
+        Some(retention) => writeln!(out, "trash-retention: {retention}"),
+        None => writeln!(out, "trash-retention: not set (kept forever)"),
+    }
+    .map_err(|source| ConfigError::OutputWrite { source })?;
     Ok(())
 }
 
@@ -176,6 +181,27 @@ mod config_show_should {
         assert!(
             show(home.path()).contains("workspace-colocate: true"),
             "a set key must be reported"
+        );
+    }
+
+    #[test]
+    fn reports_the_trash_retention() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), "tatami", "trash-retention = \"7d\"\n");
+
+        assert!(
+            show(home.path()).contains("trash-retention: 7d"),
+            "a set key must be reported"
+        );
+    }
+
+    #[test]
+    fn says_so_when_the_trash_retention_is_unset() {
+        let home = tempfile::tempdir().unwrap();
+
+        assert!(
+            show(home.path()).contains("trash-retention: not set (kept forever)"),
+            "an unset key must say what that means: nothing is ever purged"
         );
     }
 

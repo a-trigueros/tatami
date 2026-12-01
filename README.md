@@ -77,6 +77,7 @@ interactif, pas via `-c`.
 ```toml
 workspace-path = ".wt/{{ workspace | sanitize }}"
 workspace-colocate = true            # nouveaux workspaces avec un worktree git (voir ci-dessous)
+trash-retention = "7d"               # purge automatique de la poubelle (voir ci-dessous)
 
 [post-start]
 server = "npm run dev"
@@ -117,14 +118,26 @@ pre-start = "cp .env.example .env"   # soumis à approbation
   backslashes des chemins Windows ;
 - `[step.copy-ignored]` : `tt step copy-ignored` copie les fichiers
   git-ignorés du workspace primaire vers le courant (`.worktreeinclude`
-  filtre, `--force` écrase).
+  filtre, `--force` écrase) ;
+- `trash-retention` — durée de conservation d'un workspace à la poubelle
+  après `tt remove` ([#6](https://github.com/a-trigueros/tatami/issues/6)) :
+  `"7d"`, `"12h"`… (`tt config show` affiche la valeur effective). Chaque
+  commande lancée depuis un workspace **balaye d'abord la poubelle** de son
+  dépôt et purge les entrées atteintes — une ligne `trash: purged …` sur
+  stderr par entrée, jamais sur stdout (le wrapper shell le consomme).
+  `"0d"` = purge à la commande suivante. Absent → **gardé pour toujours** :
+  la purge est opt-in, la poubelle peut contenir des fichiers ignorés uniques.
+  Une valeur invalide fait échouer le chargement de la config ; une entrée
+  dont le nom ne porte pas de timestamp n'est jamais purgée ; un échec de
+  purge est un warning, pas un échec de la commande. La complétion
+  (`__complete`) et `tt config shell` ne balayent pas.
 
 ## État interne
 
 `.jj/tatami/` dans le workspace hôte du stockage partagé (voir `PLAN.md`) :
 workspace précédent (`tt switch -`), poubelle (`tt config state clear
---force`), logs des hooks détachés (`logs/`), approbations dans
-`~/.config/tatami/approvals.toml`.
+--force` pour vider, `trash-retention` pour la purge automatique), logs des
+hooks détachés (`logs/`), approbations dans `~/.config/tatami/approvals.toml`.
 
 ## Développement
 

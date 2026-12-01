@@ -404,6 +404,13 @@ Notes épinglées (jj 0.47.1 + shells) :
 - [x] `tt list --format json` (table sérialisée, writer injectable)
 - [x] `tt config state show` / `clear --force` (purge du trash gardée par
       `--force` : les fichiers ignorés du trash peuvent être uniques)
+- [x] `trash-retention = "7d"` (issue #6) : balayage automatique de la
+      poubelle **avant** chaque commande lancée depuis un workspace (sauf
+      complétion et shell), stderr uniquement ; absent = garder pour toujours
+      (opt-in), `"0d"` = purge à la commande suivante ; âge = suffixe
+      `<millis>` de l'entrée (plancher 2001 : `backup-2024` n'est pas une
+      horloge), non datable = jamais purgé ; best-effort — un échec est un
+      warning, jamais l'échec de la commande
 - [x] `tt config approvals add <phase> <command…>` (pré-approbation CI,
       clé projet = racine hôte canonique du cwd)
 - [x] Sortie des hooks détachés routée vers `<state>/logs/<phase>-<pid>-<n>.log`
