@@ -133,7 +133,6 @@ mod complete_should {
             colocated: false,
             wc: crate::jj::WcStatus {
                 change: String::new(),
-                description: String::new(),
                 empty: true,
                 conflict: false,
                 divergent: false,

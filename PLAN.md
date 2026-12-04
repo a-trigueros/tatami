@@ -1,6 +1,6 @@
 # Tatami — plan de développement
 
-> Suivi de projet. Dernière mise à jour : 2026-12-01.
+> Suivi de projet. Dernière mise à jour : 2026-12-05.
 
 ## 1. Objet
 
@@ -29,6 +29,7 @@ Résolution : `~/.config/tatami/config.toml`, sinon fallback
 | 10 | Complétion dynamique (2026-11-22) | scripts zsh/bash **faits main** (pas clap_complete, dépendance retirée) : `switch`/`remove` → workspaces (courant exclu pour remove), `merge`/`rebase` → bookmarks, via la commande cachée `tatami __complete <cible>` (nom explicite requis — clap dériverait `complete`) ; enregistrée pour `tatami` **et** le wrapper `tt` ; échec = silence (candidates vides) |
 | 11 | Windows (2026-11-22) | **expérimental** : binaire `x86_64-pc-windows-msvc` publié en release (archive tar.gz + sha256) ; **la suite d'intégration tourne sous Windows en CI** (jj msvc officiel ; proofs zsh/bash gated unix — hooks/aliases invoquent `sh -c`, résolu par Git Bash) ; pas d'intégration shell — le wrapper `tt`/`cd` reste zsh/bash ; le fallback cross-device du trash matche `ErrorKind::CrossesDevices` (Windows ≠ errno 18) ; le wrapper PowerShell rejoint fish/nushell en M5 |
 | 12 | Colocation des workspaces (2026-12-01, [issue #7](https://github.com/a-trigueros/tatami/issues/7)) | clé `workspace-colocate` **tri-state** dans la config user **et** le config projet : absent → aucun flag à jj (comportement d'avant conservé), `true` → `--colocate`, `false` → `--no-colocate` ; priorité **flag > projet > user > jj** ; flags `tt switch -c <nom> [--colocate\|--no-colocate]` (refusés sans `-c`, le dernier gagne) ; `tt list` expose `colocated` (table + JSON) ; **aucune** commande dédiée pour l'existant (`jj git colocation enable` fait le travail depuis le workspace) ; `remove` inchangé (contrat jj épinglé, §8) |
+| 13 | Description du `@` (2026-12-05, [issue #10](https://github.com/a-trigueros/tatami/issues/10)) | **retirée partout dans tatami** : une description dit sur quel commit `@` se trouve, pas de quel workspace il s'agit — n'importe quel workspace peut se placer sur n'importe quel commit ; plus lue depuis jj, absente du tableau texte **et** de `--format json` (**rupture** pour les scripts qui lisaient la clé — `jj workspace list -T 'name ++ ": " ++ target.description()'` la rend) ; aucun flag pour la réafficher |
 
 ## 3. Surface CLI cible (mapping `wt` → `tt`)
 
@@ -244,11 +245,11 @@ Chaque jalon livrera un binaire utilisable.
 ### M1 — list + switch + shell ✅ (2026-11-21)
 
 - [x] Adaptateur `workspaces()` : JSONL via `json({...})` dans `-T`
-      (`WorkspaceInfo` : name, root, is_current, wc{change, description,
-      empty, conflict, divergent})
-- [x] `tt list` : table alignée (marqueur courant `*`, change, description,
-      flags empty/conflict/divergent, racine + marque `(missing)` si absente
-      du disque)
+      (`WorkspaceInfo` : name, root, is_current, wc{change, description —
+      plus lue depuis jj depuis l'issue #10 —, empty, conflict, divergent})
+- [x] `tt list` : table alignée (marqueur courant `*`, change, description —
+      colonne retirée par l'issue #10 —, flags empty/conflict/divergent,
+      racine + marque `(missing)` si absente du disque)
 - [x] `state::WorkspaceState` (trait) + `FileState` (`.jj/tatami/
       previous_workspace`) — partagé entre workspaces via le pointeur,
       prouvé en intégration
@@ -500,6 +501,41 @@ Reste (arrière-plan M5) : identité projet `host/owner/repo` + table
 `[projects]` du user config, `codename` bit-identique worktrunk, logs
 rotatifs/purgés, `--format json` sur merge/prune, fish/nushell.
 
+### Issue #10 — `tt list` sans la description du `@` ✅ (2026-12-05)
+
+But : `tt ls` était trop verbeux — la description du commit de working copy
+n'est pas demandée et gêne la lecture. Décision #13 : la description dit sur
+quel commit `@` se trouve, pas de quel workspace il s'agit ; elle quitte
+tatami.
+
+- [x] **Plus lue depuis jj** : `"description"` quitte `WORKSPACE_LIST_TEMPLATE`
+      et `WcStatus` (`src/jj/mod.rs`). Le champ n'existe plus dans
+      `WorkspaceInfo`, donc dans aucune sortie — ni tableau texte, ni
+      `--format json` ; le faire revenir exige de le recréer dans le template
+      **et** dans le modèle
+- [x] Tableau texte : la colonne part avec son placeholder
+      `(no description set)`. `ListRow` (`src/cmd/list.rs`) est privé et ne
+      porte rien qui s'y rapporte — `warnings = "deny"` en fait une erreur de
+      compilation pour tout champ non lu ; et une description
+      multi-paragraphe, que jj rapporte avec ses sauts de ligne, ne peut plus
+      couper une ligne
+- [x] `--format json` : **rupture de contrat assumée** — un workspace sérialisé
+      n'a plus de clé `description`. Qui en a besoin :
+      `jj workspace list -T 'name ++ ": " ++ target.description()'`
+- [x] Preuves sur vrai jj (`tests/list_should.rs`), `@` décrit avant l'appel :
+      `leaves_the_working_copy_description_out_of_the_table` (rouge sur
+      l'ancien code : 4 lignes pour 2 workspaces) et
+      `leaves_the_working_copy_description_out_of_the_json_output` (rouge
+      tant que le template lisait la description) ; passées sur jj 0.47.1 —
+      référence, version de CI — et 0.48.0
+- [x] Tests emportés : les deux `display_row_should` de la colonne,
+      l'assertion `"description": "hello"` du JSON en fast tier, et à
+      l'adaptateur (`jj_adapter_should`) les deux assertions `description` ;
+      un test fast tier ne peut plus servir de description à un faux — la
+      règle est portée par le type
+- `shortcut:` aucun flag pour réafficher la description, l'issue la retire
+      sans en demander ; à ajouter au premier retour qui la réclame
+
 ### Prochaine étape
 
 1. **M4 suite** : aliases + minijinja, `copy-ignored` (sourcing), complétions
@@ -511,10 +547,12 @@ rotatifs/purgés, `--format json` sur merge/prune, fish/nushell.
   `JjError::ParseOutput` explicite).
 - `WorkspaceRef` : `name`, `current_workspace`, `root` (Option — None pour les
   workspaces créés avant jj 0.38), `target` (le commit de working copy, avec
-  `.empty()/.conflict()/.divergent()/.description()/.change_id()`).
+  `.empty()/.conflict()/.divergent()/.change_id()`).
 - Le mot-clé `working_copy` n'existe pas (c'est `target`) ; `path` non plus
   (c'est `root`).
-- `description()` se termine par `\n` si non vide → `trim_end()` dans le
-  template.
+- `target.description()` n'est **plus lu** (issue #10, décision #13) — si elle
+  revient un jour, deux pièges constatés sur jj 0.47.1 et 0.48.0 : elle se
+  termine par `\n` si non vide (`trim_end()`), et garde ses `\n` internes sur
+  plusieurs paragraphes — jamais dans une cellule sur une seule ligne.
 - Stale : pas de flag dans les templates — reporté à `tt switch` (réaction à
   l'erreur jj), pas à `tt list`.
