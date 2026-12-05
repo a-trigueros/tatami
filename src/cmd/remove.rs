@@ -342,7 +342,6 @@ mod remove_should {
             colocated: false,
             wc: WcStatus {
                 change: "szyooy".to_string(),
-                description: String::new(),
                 empty: true,
                 conflict: false,
                 divergent: false,

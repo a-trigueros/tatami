@@ -107,8 +107,6 @@ pub enum Colocate {
 pub struct WcStatus {
     /// Short change id, for display.
     pub change: String,
-    /// Commit description, trimmed; empty when undescribed.
-    pub description: String,
     /// The commit modifies no files.
     pub empty: bool,
     /// The commit contains merge conflicts.
@@ -202,10 +200,14 @@ fn command_label(args: &[&str]) -> String {
 /// [`WorkspaceInfo`]/[`WcStatus`] serde names. Contract pinned against
 /// jj 0.47.1: `WorkspaceRef` keywords `name`, `current_workspace`, `root`,
 /// `target` (see docs.jj-vcs.dev templates, WorkspaceRef type).
+///
+/// `target.description()` is left out on purpose (issue #10): a description
+/// says which commit `@` sits on, not which workspace it is — any workspace
+/// can sit on any commit.
 const WORKSPACE_LIST_TEMPLATE: &str = concat!(
     r#"json({"name" => name, "current" => current_workspace, "root" => root, "#,
     r#""empty" => target.empty(), "conflict" => target.conflict(), "#,
-    r#""divergent" => target.divergent(), "description" => target.description().trim_end(), "#,
+    r#""divergent" => target.divergent(), "#,
     r#""change" => target.change_id().short()}) ++ "\n""#,
 );
 

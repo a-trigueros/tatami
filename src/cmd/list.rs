@@ -38,7 +38,6 @@ struct ListRow {
     name: String,
     current: bool,
     change: String,
-    description: String,
     flags: String,
     root: String,
 }
@@ -73,11 +72,6 @@ fn display_row(workspace: &WorkspaceInfo) -> ListRow {
         name: workspace.name.clone(),
         current: workspace.is_current,
         change: workspace.wc.change.clone(),
-        description: if workspace.wc.description.is_empty() {
-            "(no description set)".to_string()
-        } else {
-            workspace.wc.description.clone()
-        },
         flags,
         root,
     }
@@ -89,23 +83,20 @@ fn render(rows: &[ListRow]) -> String {
     let marker_w = 1;
     let name_w = rows.iter().map(|r| r.name.len()).max().unwrap_or(0);
     let change_w = rows.iter().map(|r| r.change.len()).max().unwrap_or(0);
-    let description_w = rows.iter().map(|r| r.description.len()).max().unwrap_or(0);
     let flags_w = rows.iter().map(|r| r.flags.len()).max().unwrap_or(0);
 
     let mut out = String::new();
     for r in rows {
         let line = format!(
-            "{:<mw$} {:<nw$}  {:<cw$}  {:<dw$}  {:<fw$}  {}",
+            "{:<mw$} {:<nw$}  {:<cw$}  {:<fw$}  {}",
             if r.current { "*" } else { " " },
             r.name,
             r.change,
-            r.description,
             r.flags,
             r.root,
             mw = marker_w,
             nw = name_w,
             cw = change_w,
-            dw = description_w,
             fw = flags_w,
         );
         out.push_str(line.trim_end());
@@ -120,7 +111,7 @@ mod display_row_should {
     use crate::jj::WcStatus;
     use std::path::PathBuf;
 
-    fn info(root: Option<PathBuf>, description: &str) -> WorkspaceInfo {
+    fn info(root: Option<PathBuf>) -> WorkspaceInfo {
         WorkspaceInfo {
             name: "ws".to_string(),
             root,
@@ -128,7 +119,6 @@ mod display_row_should {
             colocated: false,
             wc: WcStatus {
                 change: "szyooy".to_string(),
-                description: description.to_string(),
                 empty: false,
                 conflict: false,
                 divergent: false,
@@ -137,23 +127,11 @@ mod display_row_should {
     }
 
     #[test]
-    fn shows_the_jj_no_description_placeholder_for_undescribed_workspaces() {
-        let row = display_row(&info(None, ""));
-        assert_eq!(row.description, "(no description set)");
-    }
-
-    #[test]
-    fn keeps_descriptions_as_jj_reports_them() {
-        let row = display_row(&info(None, "hello main"));
-        assert_eq!(row.description, "hello main");
-    }
-
-    #[test]
     fn marks_a_root_missing_from_disk() {
         let dir = tempfile::tempdir().unwrap();
         let gone = dir.path().join("removed-workspace");
 
-        let row = display_row(&info(Some(gone), "d"));
+        let row = display_row(&info(Some(gone)));
 
         assert!(row.root.ends_with(" (missing)"), "root was: {}", row.root);
     }
@@ -162,7 +140,7 @@ mod display_row_should {
     fn keeps_a_root_present_on_disk_undecorated() {
         let dir = tempfile::tempdir().unwrap();
 
-        let row = display_row(&info(Some(dir.path().to_path_buf()), "d"));
+        let row = display_row(&info(Some(dir.path().to_path_buf())));
 
         assert!(!row.root.contains("(missing)"), "root was: {}", row.root);
         assert_eq!(row.root, dir.path().display().to_string());
@@ -170,13 +148,13 @@ mod display_row_should {
 
     #[test]
     fn shows_a_dash_when_the_root_is_not_recorded() {
-        let row = display_row(&info(None, "d"));
+        let row = display_row(&info(None));
         assert_eq!(row.root, "-");
     }
 
     #[test]
     fn lists_all_status_flags() {
-        let mut ws = info(None, "d");
+        let mut ws = info(None);
         ws.wc.empty = true;
         ws.wc.conflict = true;
         ws.wc.divergent = true;
@@ -189,13 +167,13 @@ mod display_row_should {
     #[test]
     fn flags_a_colocated_workspace_after_its_working_copy_ones() {
         // Issue #7: the flag tells git-aware tools will see the branches.
-        let plain = info(None, "d");
+        let plain = info(None);
         assert!(
             display_row(&plain).flags.is_empty(),
             "a non-colocated workspace carries no flag"
         );
 
-        let mut bridged = info(None, "d");
+        let mut bridged = info(None);
         bridged.wc.empty = true;
         bridged.colocated = true;
 
@@ -204,7 +182,7 @@ mod display_row_should {
 
     #[test]
     fn leaves_ordinary_working_copies_unflagged() {
-        let row = display_row(&info(None, "d"));
+        let row = display_row(&info(None));
         assert_eq!(row.flags, "");
     }
 }
@@ -213,19 +191,11 @@ mod display_row_should {
 mod render_should {
     use super::*;
 
-    fn row(
-        name: &str,
-        current: bool,
-        change: &str,
-        description: &str,
-        flags: &str,
-        root: String,
-    ) -> ListRow {
+    fn row(name: &str, current: bool, change: &str, flags: &str, root: String) -> ListRow {
         ListRow {
             name: name.to_string(),
             current,
             change: change.to_string(),
-            description: description.to_string(),
             flags: flags.to_string(),
             root,
         }
@@ -234,22 +204,8 @@ mod render_should {
     #[test]
     fn marks_only_the_current_workspace() {
         let rows = vec![
-            row(
-                "default",
-                true,
-                "szyooy",
-                "hello main",
-                "",
-                "/repo/main".to_string(),
-            ),
-            row(
-                "ws2",
-                false,
-                "prmqpv",
-                "(no description set)",
-                "",
-                "/repo/ws2".to_string(),
-            ),
+            row("default", true, "szyooy", "", "/repo/main".to_string()),
+            row("ws2", false, "prmqpv", "", "/repo/ws2".to_string()),
         ];
 
         let out = render(&rows);
@@ -271,18 +227,10 @@ mod render_should {
                 "default",
                 true,
                 "szyooy",
-                "hello main",
                 "(empty)",
                 "/repo/main".to_string(),
             ),
-            row(
-                "a",
-                false,
-                "x",
-                "(no description set)",
-                "",
-                "/repo/a".to_string(),
-            ),
+            row("a", false, "x", "", "/repo/a".to_string()),
         ];
 
         let out = render(&rows);
@@ -291,8 +239,7 @@ mod render_should {
             assert_eq!(line, line.trim_end(), "trailing whitespace in: {:?}", line);
         }
         // Columns are separated by two-space gutters plus per-column padding;
-        // multi-word descriptions contain single spaces, so splitting on the
-        // gutter and trimming each token survives them.
+        // splitting on the gutter and trimming each token recovers them.
         let columns_of_second: Vec<&str> = out
             .lines()
             .last()
@@ -301,10 +248,7 @@ mod render_should {
             .map(str::trim)
             .filter(|c| !c.is_empty())
             .collect();
-        assert_eq!(
-            columns_of_second,
-            ["a", "x", "(no description set)", "/repo/a"]
-        );
+        assert_eq!(columns_of_second, ["a", "x", "/repo/a"]);
     }
 
     #[test]
@@ -411,7 +355,6 @@ mod format_should {
             colocated: false,
             wc: WcStatus {
                 change: "szyooy".to_string(),
-                description: "hello".to_string(),
                 empty: true,
                 conflict: false,
                 divergent: false,
@@ -426,8 +369,7 @@ mod format_should {
 
         let rendered = String::from_utf8(out).unwrap();
         assert!(
-            rendered.contains("\"name\": \"ws1\"")
-                && rendered.contains("\"description\": \"hello\""),
+            rendered.contains("\"name\": \"ws1\""),
             "json was: {rendered:?}"
         );
     }
